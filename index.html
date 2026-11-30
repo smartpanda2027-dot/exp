@@ -230,15 +230,15 @@ function parseDates(raw,todayMs){
   let t=normDigits(String(raw||'')).toUpperCase()
     .replace(/(\d)O/g,(m,a)=>a+'0').replace(/O(\d)/g,(m,a)=>'0'+a);
   const ty=new Date(todayMs).getUTCFullYear();
-  const out=new Map();
+  const out=new Map();let curPos=0;
   const add=(y,m,d,kind,src)=>{
     if(y<100)y+=2000;
     if(!(m>=1&&m<=12)||!(d>=1)||d>dimOf(y,m)||y<ty-1||y>ty+8)return;
     const iso=y+'-'+pad2(m)+'-'+pad2(d);
-    if(!out.has(iso))out.set(iso,{iso:iso,kind:kind,src:String(src).trim()});
+    if(!out.has(iso))out.set(iso,{iso:iso,kind:kind,src:String(src).trim(),pos:curPos});
   };
   const dm=(a,b)=>(a>12&&b<=12)?[a,b]:(b>12&&a<=12)?[b,a]:[a,b];
-  const eat=(re,fn)=>{t=t.replace(re,function(){const a=arguments;fn(a);return ' '.repeat(a[0].length)})};
+  const eat=(re,fn)=>{t=t.replace(re,function(){const a=arguments;curPos=a[a.length-2];fn(a);return ' '.repeat(a[0].length)})};
   eat(/(\d{4})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{1,2})(?!\d)/g,a=>add(+a[1],+a[2],+a[3],'full',a[0]));
   eat(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?!\d)/g,a=>add(+a[1],+a[2],+a[3],'full',a[0]));
   eat(/(\d{1,2})\s*[\/.\-: ]\s*(\d{1,2})\s*[\/.\-: ]\s*(\d{4})(?!\d)/g,a=>{const p=dm(+a[1],+a[2]);add(+a[3],p[1],p[0],'full',a[0])});
@@ -249,6 +249,25 @@ function parseDates(raw,todayMs){
   eat(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{2})(?!\d)/g,a=>{const p=dm(+a[1],+a[2]);add(+a[3],p[1],p[0],'full',a[0])});
   eat(/(\d{1,2})\s*[\/.\-]\s*(\d{4})(?!\d)/g,a=>{const m=+a[1],y=+a[2];if(m>=1&&m<=12)add(y,m,dimOf(y,m),'month',a[0])});
   return Array.from(out.values()).sort((x,y)=>x.iso<y.iso?1:x.iso>y.iso?-1:0);
+}
+
+/* تمييز تاريخ الإنتاج عن تاريخ الانتهاء من الكلمات المكتوبة بجانبه (PROD / PD / MFG ... و EXP / ED / BB ...) */
+const LBL_EXP=/\b(EXP\w*|ED|E\.D|BB\w*|BEST\s*BEFORE|USE\s*BY)\b/g;
+const LBL_PROD=/\b(PROD\w*|PD|P\.D|MFG|MFD|MANUF\w*|PKD|PACK\w*)\b/g;
+function parseDatesLabeled(raw,todayMs){
+  const all=parseDates(raw,todayMs);
+  const t=normDigits(String(raw||'')).toUpperCase();
+  const labs=[];
+  [[LBL_EXP,'exp'],[LBL_PROD,'prod']].forEach(function(x){x[0].lastIndex=0;let m;while((m=x[0].exec(t)))labs.push({i:m.index,e:m.index+m[0].length,k:x[1]})});
+  labs.sort((a,b)=>a.i-b.i);
+  all.forEach(function(d){
+    let lab=null;
+    for(const L of labs){if(L.e<=d.pos&&d.pos-L.e<=30)lab=L}
+    if(lab&&all.some(o=>o!==d&&o.pos>=lab.e&&o.pos<d.pos))lab=null; // بينهما تاريخ آخر: الكلمة تخص ذاك
+    d.label=lab?lab.k:'';
+  });
+  const exp=all.filter(d=>d.label==='exp'),prod=all.filter(d=>d.label==='prod'),none=all.filter(d=>!d.label);
+  return {cands:exp.concat(none).sort((x,y)=>x.iso<y.iso?1:x.iso>y.iso?-1:0),hasExp:exp.length>0,prod:prod.map(d=>d.iso)};
 }
 
 /* ---------- حالة التطبيق ---------- */
@@ -563,6 +582,60 @@ function prepOCR(src,invert){
   x.putImageData(d,0,0);return c;
 }
 
+/* تجهيز أقوى للصورة: أفضل قناة لون + عتبة Otsu + حذف البقع + تعديل ميل السطور (يفيد الطباعة النقطية والخلفيات الملوّنة) */
+function otsuT(hist,n){let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=-1,t=128;
+  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}return t}
+function prepOCR2(src){
+  const k=src.width<1100?1100/src.width:Math.min(1,1500/src.width);
+  const w=Math.round(src.width*k),h=Math.round(src.height*k),n=w*h;
+  const c=document.createElement('canvas');c.width=w;c.height=h;const cx=c.getContext('2d');cx.drawImage(src,0,0,w,h);
+  const a=cx.getImageData(0,0,w,h).data;
+  const s1=[0,0,0],s2=[0,0,0];
+  for(let i=0;i<a.length;i+=4)for(let j=0;j<3;j++){const v=a[i+j];s1[j]+=v;s2[j]+=v*v}
+  let ch=0,bv=-1;for(let j=0;j<3;j++){const m=s1[j]/n,v=s2[j]/n-m*m;if(v>bv){bv=v;ch=j}}
+  let g=new Uint8Array(n);const hist=new Uint32Array(256);
+  for(let i=0,p=0;i<a.length;i+=4,p++){g[p]=a[i+ch];hist[g[p]]++}
+  let acc=0,lo=0,hi=255;for(let v=0;v<256;v++){acc+=hist[v];if(acc>=n*0.02){lo=v;break}}
+  acc=0;for(let v=255;v>=0;v--){acc+=hist[v];if(acc>=n*0.02){hi=v;break}}
+  const sc=255/Math.max(30,hi-lo);
+  for(let p=0;p<n;p++){const v=(g[p]-lo)*sc;g[p]=v<0?0:v>255?255:v}
+  // تنعيم خفيف [1 2 1]
+  const tmp=new Uint8Array(n);
+  for(let y=0;y<h;y++){const r=y*w;for(let x=0;x<w;x++){const l=g[r+(x>0?x-1:x)],m=g[r+x],q=g[r+(x<w-1?x+1:x)];tmp[r+x]=(l+2*m+q)>>2}}
+  for(let y=0;y<h;y++){const y0=(y>0?y-1:y)*w,y1=y*w,y2=(y<h-1?y+1:y)*w;for(let x=0;x<w;x++)g[y1+x]=(tmp[y0+x]+2*tmp[y1+x]+tmp[y2+x])>>2}
+  const h2=new Uint32Array(256);for(let p=0;p<n;p++)h2[g[p]]++;
+  const t=otsuT(h2,n);let dark=0;for(let i=0;i<=t;i++)dark+=h2[i];
+  const textDark=dark<n*0.5;                       // النص هو الفئة الأقل
+  const m=new Uint8Array(n);let cnt=0;
+  for(let p=0;p<n;p++){const f=textDark?(g[p]<=t):(g[p]>t);if(f){m[p]=1;cnt++}}
+  // حذف البقع الصغيرة
+  const seen=new Uint8Array(n),stack=new Int32Array(n),minA=6;
+  for(let p0=0;p0<n;p0++){
+    if(!m[p0]||seen[p0])continue;
+    let sp=0,size=0;stack[sp++]=p0;seen[p0]=1;const comp=[];
+    while(sp){const p=stack[--sp];size++;if(size<=minA)comp.push(p);const x=p%w,y=(p-x)/w;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const xx=x+dx,yy=y+dy;if(xx<0||yy<0||xx>=w||yy>=h)continue;const q=yy*w+xx;if(m[q]&&!seen[q]){seen[q]=1;stack[sp++]=q}}}
+    if(size<minA){for(const p of comp)m[p]=0;cnt-=comp.length}
+  }
+  // تقدير ميل السطور
+  const step=Math.max(1,Math.floor(cnt/50000)),px=[],py=[];let c2=0;
+  for(let p=0;p<n;p++){if(m[p]&&(c2++%step===0)){px.push(p%w);py.push((p/w)|0)}}
+  const ang=function(deg){const r=deg*Math.PI/180,cs=Math.cos(r),sn=Math.sin(r),bins=new Float64Array(h+w+4),off=w+2;
+    for(let i=0;i<px.length;i++){bins[((py[i]*cs+px[i]*sn)+off)|0]++}
+    let sm=0,sq=0;for(let i=0;i<bins.length;i++){sm+=bins[i];sq+=bins[i]*bins[i]}return sq-sm*sm/bins.length};
+  let bd=0,bs=-1;for(let d=-25;d<=25;d+=1){const v=ang(d);if(v>bs){bs=v;bd=d}}
+  const c0=bd;for(let d=c0-0.75;d<=c0+0.76;d+=0.25){const v=ang(d);if(v>bs){bs=v;bd=d}}
+  // مخرجات: نص أسود على أبيض
+  const mc=document.createElement('canvas');mc.width=w;mc.height=h;const mx=mc.getContext('2d'),id=mx.createImageData(w,h);
+  for(let p=0,i=0;p<n;p++,i+=4){const v=m[p]?0:255;id.data[i]=id.data[i+1]=id.data[i+2]=v;id.data[i+3]=255}
+  mx.putImageData(id,0,0);
+  const r=Math.abs(bd)<1?0:bd*Math.PI/180,cs=Math.abs(Math.cos(r)),sn=Math.abs(Math.sin(r));
+  const ow=Math.ceil(w*cs+h*sn)+40,oh=Math.ceil(w*sn+h*cs)+40;
+  const o=document.createElement('canvas');o.width=ow;o.height=oh;const ox=o.getContext('2d');
+  ox.fillStyle='#fff';ox.fillRect(0,0,ow,oh);ox.translate(ow/2,oh/2);ox.rotate(r);ox.drawImage(mc,-w/2,-h/2);
+  return o;
+}
+
 /* ---------- OCR (اقتراح فقط، والتأكيد دائماً منك) ---------- */
 let ocrW=null,tessLoading=null,ocrProgress=null;
 function loadTess(){
@@ -584,11 +657,21 @@ async function getOcr(){
 async function ocrText(canvas){const w=await getOcr();const r=await w.recognize(canvas);return r.data.text||''}
 async function readDate(canvas){
   const run=async()=>{
-    let t=await ocrText(prepOCR(canvas,false));let c=parseDates(t,todayUTC());
-    if(!c.length){t=await ocrText(prepOCR(canvas,true));c=parseDates(t,todayUTC())}
+    const today=todayUTC(),tries=[()=>prepOCR2(canvas),()=>prepOCR(canvas,false),()=>prepOCR(canvas,true)];
+    const seen=new Map(),prod=new Set();
+    for(const mk of tries){
+      let t='';
+      try{t=await ocrText(mk())}catch(e){if(e&&e.message==='tess')throw e;continue}
+      const r=parseDatesLabeled(t,today);
+      r.cands.forEach(d=>{if(!seen.has(d.iso))seen.set(d.iso,d)});
+      r.prod.forEach(i=>prod.add(i));
+      if(r.hasExp||seen.size>=2)break;
+    }
+    const c=Array.from(seen.values()).filter(d=>!prod.has(d.iso)).sort((x,y)=>x.iso<y.iso?1:x.iso>y.iso?-1:0);
+    c.prod=Array.from(prod);
     return c;
   };
-  return Promise.race([run(),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),45000))]);
+  return Promise.race([run(),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),70000))]);
 }
 
 /* ---------- الصوت ---------- */
@@ -761,7 +844,7 @@ async function runOcr(canvas){
   try{
     const c=await readDate(canvas);
     if(W.dateCanvas!==myCanvas||W.step!=='confirm')return;
-    W.cands=c;W.ocr=c.length?'ok':'none';if(c.length&&!W.expiry)W.expiry=c[0].iso;
+    W.cands=c;W.prodSeen=c.prod||[];W.ocr=c.length?'ok':(W.prodSeen.length?'prod':'none');if(c.length&&!W.expiry)W.expiry=c[0].iso;
   }catch(e){
     if(W.dateCanvas!==myCanvas)return;
     W.ocr=(e&&e.message==='tess')?'nolib':'fail';
@@ -776,6 +859,7 @@ function stepConfirm(keepFocus){
   if(W.dateUrl)f+='<label class="l">صورة التاريخ</label><img class="dimg" alt="" src="'+esc(W.dateUrl)+'">';
   if(W.ocr==='run')f+='<div class="tip" style="margin-top:10px"><span id="ocrTxt">جاري قراءة التاريخ...</span><div class="pbar"><i id="ocrBar"></i></div></div>';
   else if(W.ocr==='ok')f+='<div class="muted" style="margin-top:10px">قرأت من الصورة. تأكد من التاريخ قبل الحفظ:</div>';
+  else if(W.ocr==='prod')f+='<div class="muted" style="margin-top:10px">قرأت تاريخ الإنتاج فقط ('+W.prodSeen.map(fmtDate).join('، ')+') ولم أجد تاريخ الانتهاء. اكتبه بيدك أو أعد التصوير.</div>';
   else if(W.ocr==='none')f+='<div class="muted" style="margin-top:10px">ما كدرت أقرأ تاريخ من الصورة. اختره بيدك من الأسفل.</div>';
   else if(W.ocr==='nolib'||W.ocr==='fail')f+='<div class="muted" style="margin-top:10px">القراءة التلقائية ما اشتغلت ('+(W.ocr==='nolib'?'تعذّر تحميل الأداة':'انتهى الوقت أو فشلت')+'). اختر التاريخ بيدك.</div>';
   if(W.cands.length>1)f+='<div class="cands">'+W.cands.map(c=>'<button type="button" class="cand'+(c.iso===W.expiry?' on':'')+'" data-iso="'+c.iso+'">'+fmtDate(c.iso)+(c.kind==='month'?' (آخر الشهر)':'')+'</button>').join('')+'</div>';
