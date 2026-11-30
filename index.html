@@ -122,6 +122,7 @@ ul#list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:col
 .stepper{display:flex;align-items:center;gap:10px}
 .stepper button{width:56px;height:56px;border-radius:14px;border:2px solid var(--line);background:var(--surface);color:var(--fg);font:800 28px var(--font)}
 .stepper input{text-align:center;font-size:24px;font-variant-numeric:tabular-nums}
+.dgrp{display:flex;gap:8px;direction:ltr}.dgrp input{min-width:0;text-align:center;padding-left:6px;padding-right:6px;unicode-bidi:isolate}.dgrp .dy{flex:1.7}.dgrp .dd,.dgrp .dm{flex:1}
 .hint2{margin-top:8px;font-weight:800}
 .hint2.red{color:var(--red-fg)}.hint2.yel{color:var(--yel-fg)}.hint2.grn{color:var(--grn-fg)}.hint2.exp{color:var(--exp-fg)}
 .res{display:flex;flex-direction:column;gap:6px;max-height:36vh;overflow:auto}
@@ -778,7 +779,8 @@ function stepConfirm(keepFocus){
   else if(W.ocr==='none')f+='<div class="muted" style="margin-top:10px">ما كدرت أقرأ تاريخ من الصورة. اختره بيدك من الأسفل.</div>';
   else if(W.ocr==='nolib'||W.ocr==='fail')f+='<div class="muted" style="margin-top:10px">القراءة التلقائية ما اشتغلت ('+(W.ocr==='nolib'?'تعذّر تحميل الأداة':'انتهى الوقت أو فشلت')+'). اختر التاريخ بيدك.</div>';
   if(W.cands.length>1)f+='<div class="cands">'+W.cands.map(c=>'<button type="button" class="cand'+(c.iso===W.expiry?' on':'')+'" data-iso="'+c.iso+'">'+fmtDate(c.iso)+(c.kind==='month'?' (آخر الشهر)':'')+'</button>').join('')+'</div>';
-  f+='<label class="l" for="ed">تاريخ الانتهاء</label><input class="f" id="ed" type="date" value="'+esc(W.expiry)+'" dir="ltr">';
+  const ep=(W.expiry||'').split('-');
+  f+='<label class="l" for="dd">تاريخ الانتهاء (يوم / شهر / سنة)</label><div class="dgrp" dir="ltr"><input class="f dd" id="dd" inputmode="numeric" maxlength="2" placeholder="يوم" autocomplete="off" value="'+(ep[2]||'')+'"><input class="f dm" id="dm" inputmode="numeric" maxlength="2" placeholder="شهر" autocomplete="off" value="'+(ep[1]||'')+'"><input class="f dy" id="dy" inputmode="numeric" maxlength="4" placeholder="سنة" autocomplete="off" value="'+(ep[0]||'')+'"></div><input type="hidden" id="ed" value="'+esc(W.expiry)+'">';
   f+='<div class="hint2" id="edh"></div>';
   f+='<label class="l">العدد</label><div class="stepper"><button type="button" id="qm" aria-label="أنقص">−</button><input class="f" id="qn" type="number" inputmode="numeric" min="1" value="'+W.qty+'"><button type="button" id="qp" aria-label="زِد">+</button></div>';
   setForm(f);
@@ -788,9 +790,20 @@ function stepConfirm(keepFocus){
     if(v){const d=daysLeft(v),s=statusOf(d);h.className='hint2 '+s;h.textContent=leftText(d)+' ('+STAT_LABEL[s]+')'}else{h.className='hint2';h.textContent=''}
     $('save').disabled=!(v&&q>0)||W.saving||W.ocr==='run';
   };
-  $('ed').addEventListener('input',()=>{W.expiry=$('ed').value;f2();upd()});
+  const digits=el=>{el.value=el.value.replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776)).replace(/\D/g,'')};
+  const syncDate=()=>{
+    const d=parseInt($('dd').value,10),m=parseInt($('dm').value,10),y=$('dy').value;let iso='';
+    if(y.length===4&&d>=1&&m>=1&&m<=12){const t=new Date(Date.UTC(+y,m-1,d));
+      if(t.getUTCFullYear()===+y&&t.getUTCMonth()===m-1&&t.getUTCDate()===d)iso=y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0')}
+    $('ed').value=iso;W.expiry=iso;f2();upd();
+  };
+  ['dd','dm','dy'].forEach((id,i,arr)=>{
+    $(id).addEventListener('input',()=>{digits($(id));
+      if(id!=='dy'&&$(id).value.length===2)$(arr[i+1]).focus();syncDate()});
+    $(id).addEventListener('focus',()=>{try{$(id).select()}catch(e){}});
+  });
   const f2=()=>{document.querySelectorAll('.cand').forEach(b=>b.classList.toggle('on',b.dataset.iso===W.expiry))};
-  document.querySelectorAll('.cand').forEach(b=>b.onclick=()=>{W.expiry=b.dataset.iso;$('ed').value=W.expiry;f2();upd()});
+  document.querySelectorAll('.cand').forEach(b=>b.onclick=()=>{const q=b.dataset.iso.split('-');$('dy').value=q[0];$('dm').value=q[1];$('dd').value=q[2];syncDate()});
   $('qn').addEventListener('input',upd);
   $('qm').onclick=()=>{$('qn').value=Math.max(1,(parseInt($('qn').value,10)||1)-1);upd()};
   $('qp').onclick=()=>{$('qn').value=(parseInt($('qn').value,10)||0)+1;upd()};
